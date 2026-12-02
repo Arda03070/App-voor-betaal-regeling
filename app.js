@@ -16,6 +16,7 @@ const SPEND_CATS = [
 
 const INCOME_CATS = [
   { id: "salaris", label: "Salaris", color: "#1f6b4a" },
+  { id: "studiefinanciering", label: "Studiefinanciering", color: "#3f7a78" },
   { id: "toeslag", label: "Toeslag", color: "#3d6f8a" },
   { id: "uitkering", label: "Uitkering", color: "#7a6248" },
   { id: "freelance", label: "Freelance", color: "#c4a15a" },
@@ -146,6 +147,7 @@ function guessSpendCategory(name) {
 function guessIncomeCategory(name) {
   const text = String(name || "").toLowerCase();
   if (/salaris|loon|werkgever/.test(text)) return "salaris";
+  if (/studiefinanciering|stufi|duo|school/.test(text)) return "studiefinanciering";
   if (/toeslag/.test(text)) return "toeslag";
   if (/uitkering|\buwv\b/.test(text)) return "uitkering";
   if (/freelance|factuur/.test(text)) return "freelance";
@@ -164,6 +166,25 @@ function fixedActiveInMonth(item, ym) {
   return true;
 }
 
+function itemDay(value) {
+  const day = Math.round(Number(value));
+  if (!Number.isFinite(day) || day < 1 || day > 31) return null;
+  return day;
+}
+
+function readDay(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  return itemDay(raw);
+}
+
+function dayPhrase(day, ym) {
+  if (!day) return "elke maand";
+  const [year, month] = ym.split("-").map(Number);
+  const pay = actualPayDate(year, month - 1, day);
+  if (pay.shifted) return `elke ${day}e · maandag ${formatDay(isoFromDate(pay.date))}`;
+  return `elke ${day}e`;
+}
 function normalizePayday(value) {
   const day = Math.round(Number(value));
   if (!Number.isFinite(day) || day < 1 || day > 31) return 23;
@@ -823,7 +844,7 @@ function incomePanel(summary) {
     ]),
     rows.length
       ? rows.map((item) => entryButton(item, catMeta(item.category, INCOME_CATS), incomeInMonth(item, state.month), () => openIncome(item), [
-          item.kind === "once" ? formatDay(item.date) : "Elke maand",
+          item.kind === "once" ? formatDay(item.date) : dayPhrase(itemDay(item.payDay), state.month),
           catMeta(item.category, INCOME_CATS).label,
           item.start ? `vanaf ${formatMonth(item.start)}` : null,
         ]))
@@ -858,7 +879,7 @@ function fixedPanel(summary) {
             h("i", { class: "dot", style: `background:${meta.color}` }),
             h("button", { class: "item-main", type: "button", onClick: () => openFixed(item) }, [
               h("span", { class: "item-name" }, item.name),
-              h("span", { class: "item-meta" }, [meta.label, item.start ? `vanaf ${formatMonth(item.start)}` : "elke maand", item.active ? null : "uit"].filter(Boolean).join(" · ")),
+              h("span", { class: "item-meta" }, [meta.label, item.start ? `vanaf ${formatMonth(item.start)}` : dayPhrase(itemDay(item.payDay), state.month), item.active ? null : "uit"].filter(Boolean).join(" · ")),
             ]),
             h("div", { class: "item-right" }, [
               h("div", { class: "amount" }, money(item.amount)),
@@ -964,7 +985,7 @@ function shiftMonth(delta) {
 function openIncome(item) {
   const draft = item
     ? { ...item }
-    : { name: "", amount: "", kind: "monthly", start: "", date: defaultDate(), category: "salaris" };
+    : { name: "", amount: "", kind: "monthly", start: "", date: defaultDate(), category: "salaris", payDay: "23" };
   openForm({
     title: item ? "Inkomen wijzigen" : "Inkomen toevoegen",
     draft,
@@ -983,22 +1004,29 @@ function openIncome(item) {
       },
       values.kind === "once"
         ? { key: "date", label: "Datum", type: "date" }
+        : { key: "payDay", label: "Welke dag van de maand", type: "text", inputmode: "numeric", placeholder: "23", hint: "1 t/m 31. Valt die dag in het weekend, dan is het de maandag erna." },
+      values.kind === "once"
+        ? null
         : { key: "start", label: "Vanaf maand", type: "month", hint: "Leeg laten = telt elke maand mee" },
-    ],
+    ].filter(Boolean),
     submitLabel: "Opslaan",
     onDelete: item ? () => removeItem("incomes", item.id) : null,
     onSubmit: (values) => {
       const check = requireNameAmount(values);
       if (check) return check;
       if (values.kind === "once" && !values.date) return "Kies een datum.";
+      const monthly = values.kind !== "once";
+      const payDay = monthly ? readDay(values.payDay) : "";
+      if (monthly && payDay == null) return "Kies een dag van 1 t/m 31.";
       const next = {
         id: item?.id || uid(),
         name: values.name,
         amount: roundMoney(values.amount),
-        kind: values.kind === "once" ? "once" : "monthly",
+        kind: monthly ? "monthly" : "once",
         category: values.category || "overig",
-        start: values.kind === "once" ? "" : values.start || "",
-        date: values.kind === "once" ? values.date : "",
+        start: monthly ? values.start || "" : "",
+        date: monthly ? "" : values.date,
+        payDay: monthly ? payDay : "",
       };
       upsert("incomes", next);
       toast(item ? "Inkomen bijgewerkt." : "Inkomen toegevoegd.");
@@ -1009,13 +1037,14 @@ function openIncome(item) {
 function openFixed(item) {
   const draft = item
     ? { ...item, amount: item.amount }
-    : { name: "", amount: "", category: "wonen", start: "", active: true };
+    : { name: "", amount: "", category: "wonen", start: "", active: true, payDay: "1" };
   openForm({
     title: item ? "Vaste last wijzigen" : "Vaste last toevoegen",
     draft,
     fields: [
       { key: "name", label: "Naam", type: "text", placeholder: "Huur" },
       { key: "amount", label: "Bedrag per maand", type: "amount" },
+      { key: "payDay", label: "Welke dag van de maand", type: "text", inputmode: "numeric", placeholder: "1", hint: "1 t/m 31. Valt die dag in het weekend, dan is het de maandag erna." },
       { key: "category", label: "Categorie", type: "select", options: SPEND_CATS },
       { key: "start", label: "Vanaf maand", type: "month", hint: "Leeg laten = telt elke maand mee" },
     ],
@@ -1024,6 +1053,8 @@ function openFixed(item) {
     onSubmit: (values) => {
       const check = requireNameAmount(values);
       if (check) return check;
+      const payDay = readDay(values.payDay);
+      if (payDay == null) return "Kies een dag van 1 t/m 31.";
       upsert("fixed", {
         id: item?.id || uid(),
         name: values.name,
@@ -1031,6 +1062,7 @@ function openFixed(item) {
         category: values.category || "overig",
         start: values.start || "",
         active: item ? item.active : true,
+        payDay,
       });
       toast(item ? "Vaste last bijgewerkt." : "Vaste last toegevoegd.");
     },
@@ -1183,7 +1215,7 @@ function renderField(field, draft, onChoice) {
       : h("input", {
           name: field.key,
           type: field.type === "amount" ? "text" : field.type,
-          inputmode: field.type === "amount" ? "decimal" : null,
+          inputmode: field.inputmode || (field.type === "amount" ? "decimal" : null),
           placeholder: field.type === "amount" ? "0,00" : field.placeholder || null,
           value: field.type === "amount" && value !== "" && value != null ? amountToInput(value) : value || "",
           autocomplete: "off",
