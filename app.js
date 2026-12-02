@@ -49,7 +49,7 @@ function blank() {
     fixed: [],
     expenses: [],
     shifts: [],
-    settings: { wage: 0, dayHours: 3.5, overtimePercent: 130 },
+    settings: { wage: 0, dayHours: 3.5, overtimePercent: 130, payDay: 23 },
   };
 }
 
@@ -164,12 +164,84 @@ function fixedActiveInMonth(item, ym) {
   return true;
 }
 
+function normalizePayday(value) {
+  const day = Math.round(Number(value));
+  if (!Number.isFinite(day) || day < 1 || day > 31) return 23;
+  return day;
+}
+
+function isoFromDate(date) {
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function clampedDate(year, monthIndex, day) {
+  const last = new Date(year, monthIndex + 1, 0).getDate();
+  return new Date(year, monthIndex, Math.min(day, last));
+}
+
+function actualPayDate(year, monthIndex, payday) {
+  const nominal = clampedDate(year, monthIndex, payday);
+  const date = new Date(nominal.getFullYear(), nominal.getMonth(), nominal.getDate());
+  const dow = date.getDay();
+  if (dow === 6) date.setDate(date.getDate() - 1);
+  else if (dow === 0) date.setDate(date.getDate() - 2);
+  return {
+    nominal,
+    date,
+    shifted: dow === 6 || dow === 0,
+    weekend: dow === 6 ? "zaterdag" : dow === 0 ? "zondag" : "",
+  };
+}
+
+function payCycle(payday, ym) {
+  const day = normalizePayday(payday);
+  const [year, month] = ym.split("-").map(Number);
+  const pay = actualPayDate(year, month - 1, day);
+  const start = actualPayDate(year, month - 2, day);
+  const end = new Date(pay.date.getFullYear(), pay.date.getMonth(), pay.date.getDate() - 1);
+  return {
+    day,
+    start: isoFromDate(start.date),
+    end: isoFromDate(end),
+    payDate: isoFromDate(pay.date),
+    nominal: isoFromDate(pay.nominal),
+    shifted: pay.shifted,
+    weekend: pay.weekend,
+  };
+}
+
+function cycleForView(payday, ym, today) {
+  const day = normalizePayday(payday);
+  if (!today.startsWith(ym)) return payCycle(day, ym);
+  const [year, month] = today.split("-").map(Number);
+  const thisPay = isoFromDate(actualPayDate(year, month - 1, day).date);
+  if (today >= thisPay) return payCycle(day, addMonths(ym, 1));
+  return payCycle(day, ym);
+}
+
+function periodEarnings(data, cycle, until) {
+  const rules = ensureSettings(data);
+  return (data.shifts || [])
+    .filter((item) => item.date >= cycle.start && item.date <= until)
+    .reduce(
+      (sum, item) => {
+        const pay = shiftPay(item.hours, rules);
+        sum.cents += pay.totalCents;
+        sum.hours += Number(item.hours) || 0;
+        sum.extra += pay.extra;
+        return sum;
+      },
+      { cents: 0, hours: 0, extra: 0 }
+    );
+}
+
 function ensureSettings(data) {
   const current = data.settings || {};
   return {
     wage: Number(current.wage) || 0,
     dayHours: Number(current.dayHours) > 0 ? Number(current.dayHours) : 3.5,
     overtimePercent: Number(current.overtimePercent) > 0 ? Number(current.overtimePercent) : 130,
+    payDay: normalizePayday(current.payDay),
   };
 }
 
@@ -578,8 +650,24 @@ function hoursPanel(summary) {
           },
         }),
       ]),
+      h("label", { class: "field wage-field payday-field" }, [
+        "Uitbetaaldag",
+        h("input", {
+          id: "payday-input",
+          type: "text",
+          inputmode: "numeric",
+          placeholder: "23",
+          value: String(rules.payDay),
+          autocomplete: "off",
+          onBlur: savePayday,
+          onKeydown: (event) => {
+            if (event.key === "Enter") event.target.blur();
+          },
+        }),
+      ]),
       h("button", { class: "btn secondary small", type: "button", onClick: openPayRules }, "Drempel aanpassen"),
     ]),
+    paydayCard(rules),
     summary.shifts.length
       ? summary.shifts.map((shift) =>
           entryButton(
@@ -596,10 +684,57 @@ function hoursPanel(summary) {
         )
       : h("p", { class: "empty" }, "Nog geen uren deze maand. Vul een dag in, bijvoorbeeld 4 uur."),
     h("div", { class: "total-line" }, [
-      h("span", {}, summary.extraHours > 0 ? `${formatHours(summary.workHours)} uur, waarvan ${formatHours(summary.extraHours)} extra` : `${formatHours(summary.workHours)} uur`),
+      h("span", {}, summary.extraHours > 0 ? `Deze maand ${formatHours(summary.workHours)} uur, waarvan ${formatHours(summary.extraHours)} extra` : `Deze maand ${formatHours(summary.workHours)} uur`),
       h("span", { dataset: { testid: "work-pay" } }, money(summary.workCents / 100)),
     ]),
   ]);
+}
+
+function paydayCard(rules) {
+  const today = isoToday();
+  const cycle = cycleForView(rules.payDay, state.month, today);
+  const open = today >= cycle.start && today <= cycle.end;
+  const until = today < cycle.start ? null : today > cycle.end ? cycle.end : today;
+  const earned = until ? periodEarnings(state, cycle, until) : { cents: 0, hours: 0, extra: 0 };
+  const when = formatDay(cycle.payDate);
+  const range = `${formatDay(cycle.start)} t/m ${open ? "vandaag" : formatDay(cycle.end)}`;
+  const hours =
+    earned.extra > 0
+      ? `${formatHours(earned.hours)} uur, waarvan ${formatHours(earned.extra)} extra`
+      : `${formatHours(earned.hours)} uur`;
+  let title = `Verdiend voor ${when}`;
+  let detail = `${hours}, van ${range}. Dit krijg je op ${when}.`;
+  if (today < cycle.start) {
+    title = "Deze uitbetaling is nog niet begonnen";
+    detail = `Uren van ${formatDay(cycle.start)} t/m ${formatDay(cycle.end)} tellen mee. Uitbetaald op ${when}.`;
+  } else if (!open) {
+    title = `Uitbetaald op ${when}`;
+    detail = `${hours}, van ${range}.`;
+  } else if (earned.hours === 0) {
+    title = `Nog niets verdiend voor ${when}`;
+    detail = `Uren van ${formatDay(cycle.start)} t/m vandaag tellen mee.`;
+  }
+  return h("div", { class: "payday" }, [
+    h("div", {}, [
+      h("p", { class: "eyebrow" }, cycle.shifted ? `Vrijdag ervoor, want de ${cycle.day}e is ${cycle.weekend}` : `Elke maand op de ${cycle.day}e`),
+      h("p", { class: "payday-title" }, title),
+      h("p", { class: "rule" }, detail),
+    ]),
+    h("strong", { dataset: { testid: "payday-earned" } }, money(earned.cents / 100)),
+  ]);
+}
+
+function savePayday(event) {
+  const value = Math.round(parseAmount(event.target.value));
+  if (!Number.isFinite(value) || value < 1 || value > 31) {
+    toast("Kies een dag van 1 t/m 31.");
+    event.target.value = String(ensureSettings(state).payDay);
+    return;
+  }
+  if (value === ensureSettings(state).payDay) return;
+  state.settings = { ...ensureSettings(state), payDay: value };
+  commit();
+  toast("Uitbetaaldag opgeslagen.");
 }
 
 function saveWage(event) {
@@ -1159,7 +1294,7 @@ function loadDemo() {
         { id: uid(), name: "Koffie to go", amount: 3.5, date: today.startsWith(month) ? today : `${month}-02`, category: "eten", covered: false, source: "manual" },
       ],
       shifts: [{ id: uid(), date: today.startsWith(month) ? today : `${month}-02`, hours: 4, note: "" }],
-      settings: { wage: 15, dayHours: 3.5, overtimePercent: 130 },
+      settings: { wage: 15, dayHours: 3.5, overtimePercent: 130, payDay: 23 },
     };
     ui.query = "";
     closeModal();

@@ -1,4 +1,4 @@
-const CACHE = "kasboek-telefoon-2";
+const CACHE = "kasboek-telefoon-4";
 const FILES = ["./index.html", "./styles.css", "./app.js", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./icon-180.png"];
 
 self.addEventListener("install", (event) => {
