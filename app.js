@@ -327,16 +327,89 @@ function hasData(data = state) {
   return data.incomes.length + data.fixed.length + data.expenses.length + (data.shifts || []).length > 0;
 }
 
-function load() {
+function hasSavedWork(data = state) {
+  if (!data) return false;
+  const settings = data.settings || {};
+  return (
+    (data.incomes?.length || 0) + (data.fixed?.length || 0) + (data.expenses?.length || 0) + (data.shifts?.length || 0) > 0 ||
+    Number(settings.wage) > 0
+  );
+}
+
+function readLocal() {
   try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return;
-    const data = sanitize(JSON.parse(raw));
-    if (data) state = data;
+    return sanitize(JSON.parse(localStorage.getItem(KEY) || "null"));
   } catch {
-    /* lege start als de opslag stuk is */
+    return null;
   }
-  if (!state.month) state.month = thisMonth();
+}
+
+function openDb() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open("kasboek", 1);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains("data")) request.result.createObjectStore("data");
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function idbGet() {
+  try {
+    const db = await openDb();
+    return await new Promise((resolve) => {
+      const request = db.transaction("data", "readonly").objectStore("data").get(KEY);
+      request.onsuccess = () => resolve(sanitize(request.result));
+      request.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function idbSet(data) {
+  try {
+    const db = await openDb();
+    await new Promise((resolve) => {
+      const request = db.transaction("data", "readwrite").objectStore("data").put(data, KEY);
+      request.onsuccess = () => resolve();
+      request.onerror = () => resolve();
+    });
+  } catch {
+    /* de telefoon bewaart dan nog steeds de andere kopie */
+  }
+}
+
+function dataUrl() {
+  return new URL("./kasboek-gegevens.json", location.href).href;
+}
+
+async function cacheGet() {
+  try {
+    const cache = await caches.open("kasboek-gegevens");
+    const response = await cache.match(dataUrl());
+    if (!response) return null;
+    return sanitize(await response.json());
+  } catch {
+    return null;
+  }
+}
+
+async function cacheSet(data) {
+  try {
+    const cache = await caches.open("kasboek-gegevens");
+    await cache.put(dataUrl(), new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } }));
+  } catch {
+    /* niet elke browser laat deze extra kopie toe */
+  }
+}
+
+function richest(copies) {
+  return copies.filter(Boolean).sort((a, b) => {
+    const score = (item) => (hasSavedWork(item) ? 1e15 : 0) + (Number(item.updatedAt) || 0);
+    return score(b) - score(a);
+  })[0] || null;
 }
 
 function sanitize(data) {
@@ -349,12 +422,34 @@ function sanitize(data) {
   return data;
 }
 
+let trusted = false;
+
 function writeLocal() {
   try {
     localStorage.setItem(KEY, JSON.stringify(state));
   } catch {
     toast("Opslaan lukte niet. Je browser blokkeert lokale opslag.");
   }
+}
+
+function remember(options = {}) {
+  if (!options.wipe && !hasSavedWork(state)) {
+    if (!trusted) return;
+  }
+  if (hasSavedWork(state)) trusted = true;
+  writeLocal();
+  idbSet(state);
+  cacheSet(state);
+}
+
+function save() {
+  remember();
+}
+
+function commit(options = {}) {
+  state.updatedAt = Date.now();
+  remember(options);
+  render();
 }
 
 function enqueueSync(task) {
@@ -401,16 +496,6 @@ async function pull() {
   } else if (hasData() && (!remoteData || localAt > remoteAt)) {
     await push();
   }
-}
-
-function save() {
-  writeLocal();
-}
-
-function commit() {
-  state.updatedAt = Date.now();
-  save();
-  render();
 }
 
 function h(tag, props, ...children) {
@@ -541,7 +626,7 @@ function view() {
     h(
       "p",
       { class: "note" },
-      "Alles blijft op dit toestel, ook zonder wifi. Je bankwachtwoord vul je hier nooit in: een CSV uit je bank importeer je zelf."
+      "Alles blijft op dit toestel bewaard, ook als de app wordt bijgewerkt en ook zonder wifi. Je bankwachtwoord vul je hier nooit in: een CSV uit je bank importeer je zelf."
     ),
   ]);
 }
@@ -597,7 +682,7 @@ function phonePanel() {
       h("li", {}, "Kies Zet op beginscherm, en daarna Voeg toe."),
       h("li", {}, "Open Kasboek daarna via het icoon. Je laptop mag uit staan."),
     ]),
-    h("p", {}, "Je uurloon, uren en bedragen blijven op je telefoon. Die gaan niet naar internet."),
+    h("p", {}, "Je uurloon, uren en bedragen blijven op deze telefoon bewaard, ook als de app wordt bijgewerkt."),
   ]);
 }
 
@@ -1359,8 +1444,9 @@ function clearAll() {
     onConfirm: () => {
       state = blank();
       ui.query = "";
+      trusted = true;
       closeModal();
-      commit();
+      commit({ wipe: true });
       toast("Kasboek is leeg.");
     },
   });
@@ -1803,9 +1889,24 @@ async function readBankFile(file) {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  load();
+  boot();
+});
+
+async function boot() {
+  const best = richest([readLocal(), await idbGet(), await cacheGet()]);
+  if (best) {
+    state = best;
+    if (!state.month) state.month = thisMonth();
+    if (hasSavedWork(best)) {
+      trusted = true;
+      remember();
+    }
+  } else if (!state.month) {
+    state.month = thisMonth();
+  }
   render();
+  if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
     navigator.serviceWorker.register("sw.js").catch(() => {});
   }
-});
+}

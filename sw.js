@@ -1,4 +1,4 @@
-const CACHE = "kasboek-telefoon-6";
+const CACHE = "kasboek-telefoon-7";
 const FILES = ["./index.html", "./styles.css", "./app.js", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./icon-180.png"];
 
 self.addEventListener("install", (event) => {
@@ -7,13 +7,13 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)))).then(() => self.clients.claim())
+    caches.keys().then((keys) => Promise.all(keys.filter((key) => key.startsWith("kasboek-telefoon-") && key !== CACHE).map((key) => caches.delete(key)))).then(() => self.clients.claim())
   );
 });
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-  if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return;
+  if (url.origin !== self.location.origin || url.pathname.startsWith("/api/") || url.pathname.endsWith("/kasboek-gegevens.json")) return;
   event.respondWith(
     fetch(event.request)
       .then((response) => {
