@@ -677,12 +677,11 @@ function phonePanel() {
   return h("details", { class: "phone", open: hasData() ? null : true }, [
     h("summary", {}, "Zet Kasboek op je beginscherm"),
     h("ol", { class: "phone-steps" }, [
-      h("li", {}, "Open deze pagina in Safari. Niet in WhatsApp."),
-      h("li", {}, "Tik onderin op de deelknop, het vierkant met de pijl omhoog."),
-      h("li", {}, "Kies Zet op beginscherm, en daarna Voeg toe."),
-      h("li", {}, "Open Kasboek daarna via het icoon. Je laptop mag uit staan."),
+      h("li", {}, "Op een iPhone: open deze pagina in Safari, niet in WhatsApp. Tik op de deelknop en kies Zet op beginscherm."),
+      h("li", {}, "Op Android: open deze pagina in Chrome, tik op het menu en kies Toevoegen aan startscherm."),
+      h("li", {}, "Open Kasboek daarna via het icoon. Je computer mag uit staan."),
     ]),
-    h("p", {}, "Je uurloon, uren en bedragen blijven op deze telefoon bewaard, ook als de app wordt bijgewerkt."),
+    h("p", {}, "Iedereen heeft een eigen kasboek. Jouw uurloon, uren en bedragen blijven op dit toestel, ook als de app wordt bijgewerkt."),
   ]);
 }
 
