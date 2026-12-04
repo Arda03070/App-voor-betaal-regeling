@@ -220,21 +220,54 @@ function actualPayDate(year, monthIndex, payday) {
   };
 }
 
+function addDaysIso(iso, days) {
+  const [year, month, day] = iso.split("-").map(Number);
+  return isoFromDate(new Date(year, month - 1, day + days));
+}
+
+function rawCycle(payday, closeYm) {
+  const day = normalizePayday(payday);
+  const [year, month] = closeYm.split("-").map(Number);
+  const close = actualPayDate(year, month - 1, day);
+  const prevAnchor = new Date(year, month - 2, 1);
+  const prev = actualPayDate(prevAnchor.getFullYear(), prevAnchor.getMonth(), day);
+  if (close.shifted) {
+    return {
+      start: isoFromDate(new Date(prev.date.getFullYear(), prev.date.getMonth(), prev.date.getDate() + 1)),
+      end: isoFromDate(new Date(close.date.getFullYear(), close.date.getMonth(), close.date.getDate() - 1)),
+      mondayUntil: false,
+    };
+  }
+  return {
+    start: isoFromDate(prev.date),
+    end: isoFromDate(close.date),
+    mondayUntil: prev.shifted,
+  };
+}
+
+function resolvedClose(payday, closeYm) {
+  const months = [addMonths(closeYm, -1), closeYm, addMonths(closeYm, 1)];
+  const ranges = months.map((ym) => ({ ym, ...rawCycle(payday, ym) }));
+  for (let i = 0; i < ranges.length - 1; i += 1) {
+    if (ranges[i].end < ranges[i + 1].start) continue;
+    if (ranges[i].mondayUntil) ranges[i + 1].start = addDaysIso(ranges[i].end, 1);
+    else ranges[i].end = addDaysIso(ranges[i + 1].start, -1);
+  }
+  return ranges[1];
+}
+
 function payCycle(payday, ym, lag = 0) {
   const day = normalizePayday(payday);
   const behind = normalizeLag(lag);
-  const workMonth = addMonths(ym, -behind);
-  const [year, month] = workMonth.split("-").map(Number);
+  const closeYm = addMonths(ym, -behind);
+  const span = resolvedClose(payday, closeYm);
   const [payYear, payMonth] = ym.split("-").map(Number);
   const pay = actualPayDate(payYear, payMonth - 1, day);
-  const start = clampedDate(year, month - 2, day);
-  const end = clampedDate(year, month - 1, day);
-  end.setDate(end.getDate() - 1);
   return {
     day,
     lag: behind,
-    start: isoFromDate(start),
-    end: isoFromDate(end),
+    start: span.start,
+    end: span.end,
     payDate: isoFromDate(pay.date),
     nominal: isoFromDate(pay.nominal),
     shifted: pay.shifted,
@@ -243,13 +276,14 @@ function payCycle(payday, ym, lag = 0) {
 }
 
 function salaryMonth(iso, payday, lag = 0) {
-  const day = normalizePayday(payday);
-  const behind = normalizeLag(lag);
   const [year, month] = iso.split("-").map(Number);
-  const cutoff = isoFromDate(clampedDate(year, month - 1, day));
-  const current = `${year}-${pad(month)}`;
-  const base = iso >= cutoff ? addMonths(current, 1) : current;
-  return addMonths(base, behind);
+  const around = `${year}-${pad(month)}`;
+  for (let delta = -3; delta <= 16; delta += 1) {
+    const ym = addMonths(around, delta);
+    const cycle = payCycle(payday, ym, lag);
+    if (cycle.start <= iso && iso <= cycle.end) return ym;
+  }
+  return around;
 }
 
 function ensureSettings(data) {
@@ -811,7 +845,7 @@ function hoursPanel(summary) {
         : h("p", { class: "empty" }, rules.payLag > 0 ? `Nog geen uren voor dit salaris. Je krijgt ze ${rules.payLag} maand${rules.payLag === 1 ? "" : "en"} later.` : "Nog geen uren voor dit salaris. Uren vanaf de uitbetaaldag tellen de maand erna mee."),
     summary.carried.length
       ? [
-          h("p", { class: "empty" }, "Deze dagen tellen niet mee in dit salaris."),
+          h("p", { class: "empty" }, "Deze uren horen niet bij deze maand."),
           ...summary.carried.map((shift) => shiftRow(shift, `telt mee in ${formatMonth(salaryMonth(shift.date, rules.payDay, rules.payLag))}`)),
         ]
       : null,
