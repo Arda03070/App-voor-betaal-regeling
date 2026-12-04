@@ -50,7 +50,7 @@ function blank() {
     fixed: [],
     expenses: [],
     shifts: [],
-    settings: { wage: 0, dayHours: 3.5, overtimePercent: 130, payDay: 23 },
+    settings: { wage: 0, dayHours: 3.5, overtimePercent: 130, payDay: 23, payLag: 0 },
   };
 }
 
@@ -191,6 +191,12 @@ function normalizePayday(value) {
   return day;
 }
 
+function normalizeLag(value) {
+  const lag = Math.round(Number(value));
+  if (!Number.isFinite(lag) || lag < 0) return 0;
+  return Math.min(12, lag);
+}
+
 function isoFromDate(date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
@@ -214,15 +220,19 @@ function actualPayDate(year, monthIndex, payday) {
   };
 }
 
-function payCycle(payday, ym) {
+function payCycle(payday, ym, lag = 0) {
   const day = normalizePayday(payday);
-  const [year, month] = ym.split("-").map(Number);
-  const pay = actualPayDate(year, month - 1, day);
+  const behind = normalizeLag(lag);
+  const workMonth = addMonths(ym, -behind);
+  const [year, month] = workMonth.split("-").map(Number);
+  const [payYear, payMonth] = ym.split("-").map(Number);
+  const pay = actualPayDate(payYear, payMonth - 1, day);
   const start = clampedDate(year, month - 2, day);
   const end = clampedDate(year, month - 1, day);
   end.setDate(end.getDate() - 1);
   return {
     day,
+    lag: behind,
     start: isoFromDate(start),
     end: isoFromDate(end),
     payDate: isoFromDate(pay.date),
@@ -232,12 +242,14 @@ function payCycle(payday, ym) {
   };
 }
 
-function salaryMonth(iso, payday) {
+function salaryMonth(iso, payday, lag = 0) {
   const day = normalizePayday(payday);
+  const behind = normalizeLag(lag);
   const [year, month] = iso.split("-").map(Number);
   const cutoff = isoFromDate(clampedDate(year, month - 1, day));
   const current = `${year}-${pad(month)}`;
-  return iso >= cutoff ? addMonths(current, 1) : current;
+  const base = iso >= cutoff ? addMonths(current, 1) : current;
+  return addMonths(base, behind);
 }
 
 function ensureSettings(data) {
@@ -247,6 +259,7 @@ function ensureSettings(data) {
     dayHours: Number(current.dayHours) > 0 ? Number(current.dayHours) : 3.5,
     overtimePercent: Number(current.overtimePercent) > 0 ? Number(current.overtimePercent) : 130,
     payDay: normalizePayday(current.payDay),
+    payLag: normalizeLag(current.payLag),
   };
 }
 
@@ -282,7 +295,7 @@ function summarize(data, ym) {
     .slice()
     .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.name.localeCompare(b.name, "nl")));
   const spending = monthExpenses.filter((item) => !item.covered);
-  const cycle = payCycle(rules.payDay, ym);
+  const cycle = payCycle(rules.payDay, ym, rules.payLag);
   const withPay = (item) => ({ ...item, pay: shiftPay(item.hours, rules) });
   const shifts = (data.shifts || [])
     .filter((item) => item.date >= cycle.start && item.date <= cycle.end)
@@ -764,16 +777,42 @@ function hoursPanel(summary) {
       ]),
       h("button", { class: "btn secondary small", type: "button", onClick: openPayRules }, "Drempel aanpassen"),
     ]),
+    h("div", { class: "lag-row no-print" }, [
+      h("label", { class: "lag-check" }, [
+        h("input", {
+          type: "checkbox",
+          checked: rules.payLag > 0,
+          onChange: (event) => savePayLag(event.target.checked ? 1 : 0),
+        }),
+        "Mijn salaris loopt achter",
+      ]),
+      rules.payLag > 0
+        ? h("label", { class: "field wage-field payday-field lag-months" }, [
+            "Hoeveel maanden",
+            h("input", {
+              id: "lag-input",
+              type: "text",
+              inputmode: "numeric",
+              value: String(rules.payLag),
+              autocomplete: "off",
+              onBlur: savePayLagAmount,
+              onKeydown: (event) => {
+                if (event.key === "Enter") event.target.blur();
+              },
+            }),
+          ])
+        : null,
+    ]),
     paydayCard(summary),
     summary.shifts.length
       ? summary.shifts.map((shift) => shiftRow(shift))
       : summary.carried.length
         ? null
-        : h("p", { class: "empty" }, "Nog geen uren voor dit salaris. Uren vanaf de uitbetaaldag tellen de maand erna mee."),
+        : h("p", { class: "empty" }, rules.payLag > 0 ? `Nog geen uren voor dit salaris. Je krijgt ze ${rules.payLag} maand${rules.payLag === 1 ? "" : "en"} later.` : "Nog geen uren voor dit salaris. Uren vanaf de uitbetaaldag tellen de maand erna mee."),
     summary.carried.length
       ? [
           h("p", { class: "empty" }, "Deze dagen tellen niet mee in dit salaris."),
-          ...summary.carried.map((shift) => shiftRow(shift, `telt mee in ${formatMonth(salaryMonth(shift.date, rules.payDay))}`)),
+          ...summary.carried.map((shift) => shiftRow(shift, `telt mee in ${formatMonth(salaryMonth(shift.date, rules.payDay, rules.payLag))}`)),
         ]
       : null,
     h("div", { class: "total-line" }, [
@@ -825,12 +864,30 @@ function paydayCard(summary) {
   }
   return h("div", { class: "payday" }, [
     h("div", {}, [
-      h("p", { class: "eyebrow" }, cycle.shifted ? `Maandag erna, want de ${cycle.day}e is ${cycle.weekend}` : `Elke maand op de ${cycle.day}e`),
+      h("p", { class: "eyebrow" }, [cycle.shifted ? `Maandag erna, want de ${cycle.day}e is ${cycle.weekend}` : `Elke maand op de ${cycle.day}e`, cycle.lag > 0 ? ` · ${cycle.lag} maand${cycle.lag === 1 ? "" : "en"} later` : ""].join("")),
       h("p", { class: "payday-title" }, title),
       h("p", { class: "rule" }, detail),
     ]),
     h("strong", { dataset: { testid: "payday-earned" } }, money(summary.workCents / 100)),
   ]);
+}
+
+function savePayLag(lag) {
+  const payLag = normalizeLag(lag);
+  if (payLag === ensureSettings(state).payLag) return;
+  state.settings = { ...ensureSettings(state), payLag };
+  commit();
+  toast(payLag === 0 ? "Salaris telt mee in de maand van uitbetaling." : `Salaris loopt ${payLag} maand${payLag === 1 ? "" : "en"} achter.`);
+}
+
+function savePayLagAmount(event) {
+  const value = Math.round(parseAmount(event.target.value));
+  if (!Number.isFinite(value) || value < 1 || value > 12) {
+    toast("Kies 1 t/m 12 maanden.");
+    event.target.value = String(ensureSettings(state).payLag || 1);
+    return;
+  }
+  savePayLag(value);
 }
 
 function savePayday(event) {
@@ -890,7 +947,7 @@ function openShift(item) {
       } else {
         upsert("shifts", next);
       }
-      state.month = salaryMonth(next.date, ensureSettings(state).payDay);
+      state.month = salaryMonth(next.date, ensureSettings(state).payDay, ensureSettings(state).payLag);
       toast("Uren opgeslagen.");
     },
   });
